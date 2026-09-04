@@ -673,27 +673,225 @@ async function doSearch() {
 }
 
 async function searchGoogle(query, key) {
-  const results=[], seen=new Set();
-  async function fetchG(params) {
+
+const candidates = [];
+
+function normalizeCoverUrl(raw) {
+    if (!raw) return null;
+
+    return raw
+        .replace('http:', 'https:')
+        .replace('&edge=curl', '')
+        .replace(/zoom=\d/, 'zoom=0');
+}
+
+// 讀取封面圖片的實際寬高比例
+function getImageRatio(url) {
+    return new Promise(resolve => {
+        if (!url) {
+            resolve(null);
+            return;
+        }
+
+        const img = new Image();
+
+        const timer = setTimeout(() => {
+            img.onload = null;
+            img.onerror = null;
+            resolve(null);
+        }, 5000);
+
+        img.onload = () => {
+            clearTimeout(timer);
+
+            if (img.naturalWidth && img.naturalHeight) {
+                resolve(img.naturalWidth / img.naturalHeight);
+            } else {
+                resolve(null);
+            }
+        };
+
+        img.onerror = () => {
+            clearTimeout(timer);
+            resolve(null);
+        };
+
+        img.src = url;
+    });
+}
+
+async function fetchG(params) {
+
     try {
-      const r=await fetch(`https://www.googleapis.com/books/v1/volumes?${params}&maxResults=10&printType=books&key=${key}`);
-      const data=await r.json();
-      (data.items||[]).forEach(item=>{
-        const vi=item.volumeInfo||{};
-        const title=vi.title||'';
-        if (!title||seen.has(title)) return;
-        seen.add(title);
-        const links=vi.imageLinks||{};
-        const raw=links.extraLarge||links.large||links.medium||links.small||links.thumbnail||links.smallThumbnail||'';
-        const cover=raw ? raw.replace('http:','https:').replace('&edge=curl','').replace(/zoom=\d/,'zoom=0') : null;
-        results.push({title, author:(vi.authors||[]).join('、'), cover});
-      });
-    } catch(e){}
-  }
-  await fetchG(`q=${encodeURIComponent(query)}`);
-  if (results.length<5) await fetchG(`q=${encodeURIComponent(query)}&langRestrict=ja`);
-  if (results.length<5) await fetchG(`q=${encodeURIComponent(query)}&langRestrict=zh`);
-  return results.slice(0,12);
+
+        const r = await fetch(
+            `https://www.googleapis.com/books/v1/volumes?${params}&maxResults=10&printType=books&key=${key}`
+        );
+
+        const data = await r.json();
+
+        (data.items || []).forEach(item => {
+
+            const vi = item.volumeInfo || {};
+            const title = vi.title || '';
+
+            if (!title) return;
+
+            const links = vi.imageLinks || {};
+
+            const raw =
+                links.extraLarge ||
+                links.large ||
+                links.medium ||
+                links.small ||
+                links.thumbnail ||
+                links.smallThumbnail ||
+                '';
+
+            const cover = normalizeCoverUrl(raw);
+
+            candidates.push({
+                title,
+                author: (vi.authors || []).join('、'),
+                cover,
+                language: vi.language || '',
+                publisher: vi.publisher || '',
+                publishedDate: vi.publishedDate || ''
+            });
+
+        });
+
+    } catch (e) {
+        // Ignore individual Google Books request errors
+    }
+
+}
+
+await fetchG(`q=${encodeURIComponent(query)}`);
+
+if (candidates.length < 5) {
+    await fetchG(`q=${encodeURIComponent(query)}&langRestrict=ja`);
+}
+
+if (candidates.length < 5) {
+    await fetchG(`q=${encodeURIComponent(query)}&langRestrict=zh`);
+}
+
+
+// ─────────────────────────────────────
+// 檢查所有封面的實際比例
+// ─────────────────────────────────────
+
+const checked = await Promise.all(
+    candidates.map(async item => {
+
+        if (!item.cover) {
+            return {
+                ...item,
+                ratio: null,
+                normalCover: false
+            };
+        }
+
+        const ratio = await getImageRatio(item.cover);
+
+        /*
+         * 正常小說封面通常是直式。
+         *
+         * Tsundoku 本身的書卡比例是 2:3，
+         * 所以真正需要排除的是明顯的橫向／方形圖片。
+         *
+         * ratio > 0.90：
+         *     視為異常封面。
+         *
+         * ratio <= 0.90：
+         *     視為可以接受的直式封面。
+         *
+         * 如果無法讀取尺寸，就不武斷判定為錯誤。
+         */
+
+        const normalCover =
+            ratio === null ||
+            ratio <= 0.90;
+
+        return {
+            ...item,
+            ratio,
+            normalCover
+        };
+
+    })
+);
+
+
+// ─────────────────────────────────────
+// 同一書名如果有多個 Google Books edition，
+// 優先選擇「正常比例」的封面。
+// ─────────────────────────────────────
+
+const results = [];
+const seen = new Set();
+
+for (const item of checked) {
+
+    const titleKey = item.title.trim().toLocaleLowerCase();
+
+    if (seen.has(titleKey)) continue;
+
+    // 找同名書籍的其他 Google Books edition
+    const sameTitle = checked.filter(
+        x => x.title.trim().toLocaleLowerCase() === titleKey
+    );
+
+    /*
+     * 優先：
+     * 1. 有正常封面
+     * 2. 如果有多個正常封面，選最接近 2:3 的
+     */
+
+    const normalCandidates = sameTitle.filter(
+        x => x.cover && x.ratio !== null && x.ratio <= 0.90
+    );
+
+    let selected = item;
+
+    if (normalCandidates.length) {
+
+        normalCandidates.sort((a, b) => {
+
+            const distanceA = Math.abs(a.ratio - (2 / 3));
+            const distanceB = Math.abs(b.ratio - (2 / 3));
+
+            return distanceA - distanceB;
+
+        });
+
+        selected = normalCandidates[0];
+
+    }
+
+    /*
+     * 如果 Google 完全沒有提供可以判斷尺寸的圖片，
+     * 保留原本第一個結果。
+     */
+
+    if (!selected.cover && item.cover) {
+        selected = item;
+    }
+
+    results.push({
+        title: selected.title,
+        author: selected.author,
+        cover: selected.cover
+    });
+
+    seen.add(titleKey);
+
+    if (results.length >= 12) break;
+}
+
+return results;
+
 }
 
 // ── CSV EXPORT ──
