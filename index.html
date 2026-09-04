@@ -681,8 +681,7 @@ function normalizeCoverUrl(raw) {
 
     return raw
         .replace('http:', 'https:')
-        .replace('&edge=curl', '')
-        .replace(/zoom=\d/, 'zoom=0');
+        .replace('&edge=curl', '');
 }
 
 // 讀取封面圖片的實際寬高比例
