@@ -685,7 +685,7 @@ function normalizeCoverUrl(raw) {
 }
 
 // 讀取封面圖片的實際寬高比例
-function getImageRatio(url) {
+function getImageInfo(url) {
     return new Promise(resolve => {
         if (!url) {
             resolve(null);
@@ -704,7 +704,11 @@ function getImageRatio(url) {
             clearTimeout(timer);
 
             if (img.naturalWidth && img.naturalHeight) {
-                resolve(img.naturalWidth / img.naturalHeight);
+                resolve({
+                    width: img.naturalWidth,
+                    height: img.naturalHeight,
+                    ratio: img.naturalWidth / img.naturalHeight
+                });
             } else {
                 resolve(null);
             }
@@ -717,6 +721,10 @@ function getImageRatio(url) {
 
         img.src = url;
     });
+}
+
+function getImageRatio(url) {
+    return getImageInfo(url).then(info => info ? info.ratio : null);
 }
 
 async function fetchG(params) {
@@ -738,21 +746,26 @@ async function fetchG(params) {
 
             const links = vi.imageLinks || {};
 
-            const raw =
-                links.extraLarge ||
-                links.large ||
-                links.medium ||
-                links.small ||
-                links.thumbnail ||
-                links.smallThumbnail ||
-                '';
+            // 保留 Google Books 提供的所有封面尺寸，
+            // 後面實際讀取圖片寬度，選真正解析度最高的一張。
+            const coverCandidates = [
+                links.extraLarge,
+                links.large,
+                links.medium,
+                links.small,
+                links.thumbnail,
+                links.smallThumbnail
+            ]
+                .filter(Boolean)
+                .map(normalizeCoverUrl);
 
-            const cover = normalizeCoverUrl(raw);
+            const cover = coverCandidates[0] || null;
 
             candidates.push({
                 title,
                 author: (vi.authors || []).join('、'),
                 cover,
+                coverCandidates,
                 language: vi.language || '',
                 publisher: vi.publisher || '',
                 publishedDate: vi.publishedDate || ''
@@ -792,7 +805,23 @@ const checked = await Promise.all(
             };
         }
 
-        const ratio = await getImageRatio(item.cover);
+        // Google Books 的 extraLarge 等欄位是「可提供的尺寸」，
+        // 不代表每一本實際回傳的圖片解析度都一樣。
+        // 因此把所有可用尺寸實際載入一次，選解析度最高的封面。
+        let bestCover = item.cover;
+        let bestWidth = 0;
+        let bestRatio = null;
+
+        for (const url of (item.coverCandidates || [item.cover])) {
+            const info = await getImageInfo(url);
+            if (info && info.width > bestWidth) {
+                bestWidth = info.width;
+                bestCover = url;
+                bestRatio = info.ratio;
+            }
+        }
+
+        const ratio = bestRatio !== null ? bestRatio : await getImageRatio(bestCover);
 
         /*
          * 正常小說封面通常是直式。
@@ -815,6 +844,7 @@ const checked = await Promise.all(
 
         return {
             ...item,
+            cover: bestCover,
             ratio,
             normalCover
         };
