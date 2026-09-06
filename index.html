@@ -221,6 +221,17 @@
   /* NOTES DISPLAY in detail */
   .detail-notes { margin: 0 0 20px; padding: 14px; background: var(--bg); border-radius: 10px; font-size: 14px; color: var(--text2); line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
   .detail-notes-toggle { background: none; border: none; color: var(--accent); font-size: 12px; font-family: 'Lato',sans-serif; font-weight: 700; cursor: pointer; padding: 0; margin-top: 6px; display: block; }
+
+  /* IMAGE UPLOAD */
+  .cover-upload-row { display: flex; gap: 8px; margin-top: 8px; }
+  .cover-upload-btn { flex: 1; padding: 10px 14px; border-radius: 10px; border: 1.5px dashed var(--border); background: var(--bg); color: var(--text2); font-family: 'Lato',sans-serif; font-size: 13px; cursor: pointer; text-align: center; transition: border-color 0.15s; }
+  .cover-upload-btn:active { border-color: var(--accent); }
+  #coverFileInput { display: none; }
+
+  /* TAG SUGGESTIONS */
+  .tag-suggestions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; min-height: 0; }
+  .tag-suggest-chip { padding: 4px 10px; border-radius: 20px; background: var(--bg); border: 1px solid var(--border); font-size: 12px; color: var(--text2); font-family: 'Lato',sans-serif; cursor: pointer; transition: all 0.15s; }
+  .tag-suggest-chip:active { background: var(--accent); color: white; border-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -323,6 +334,10 @@
         <input type="text" class="asin-edit-input" id="asinEditInput" placeholder="Or paste ASIN / Amazon URL to use Amazon cover">
         <button class="asin-edit-btn" onclick="applyAsinCover()">Apply</button>
       </div>
+      <div class="cover-upload-row">
+        <button class="cover-upload-btn" onclick="document.getElementById('coverFileInput').click()">📷 Upload image from device</button>
+        <input type="file" id="coverFileInput" accept="image/*" onchange="handleCoverUpload(event)">
+      </div>
     </div>
     <div class="form-section">
       <label class="form-label">TITLE</label>
@@ -348,8 +363,12 @@
     </div>
     <div class="form-section">
       <label class="form-label">TAGS</label>
+      <div id="tagSuggestionsWrap" style="display:none">
+        <div style="font-size:10px;color:var(--text3);margin-bottom:5px;font-family:'Lato',sans-serif;font-weight:700;letter-spacing:0.08em;">RECENT TAGS — tap to add</div>
+        <div class="tag-suggestions" id="tagSuggestions"></div>
+      </div>
       <div class="tag-input-wrap">
-        <input type="text" class="tag-input" id="tagInput" placeholder="輕小説、推理、favorites…" onkeydown="if(event.key==='Enter') addTag()">
+        <input type="text" class="tag-input" id="tagInput" placeholder="輕小説、推理、favorites…" onkeydown="if(event.key==='Enter') addTag()" oninput="filterTagSuggestions(this.value)">
         <button class="tag-add-btn" onclick="addTag()">＋</button>
       </div>
       <div class="tags-list" id="tagsList"></div>
@@ -405,6 +424,54 @@ calYear = today.getFullYear(); calMonth = today.getMonth();
 function saveData() { localStorage.setItem('myLibraryBooks_v2', JSON.stringify(books)); }
 function genId() { return Date.now().toString(36) + Math.random().toString(36).slice(2); }
 
+// ── ALL TAGS MEMORY ──
+function getAllUsedTags() {
+  const set = new Set();
+  books.forEach(b => (b.tags||[]).forEach(t => set.add(t)));
+  return [...set].sort();
+}
+
+function renderTagSuggestions(filter) {
+  const all = getAllUsedTags().filter(t => !editTags.includes(t));
+  const filtered = filter ? all.filter(t => t.toLowerCase().includes(filter.toLowerCase())) : all;
+  const wrap = document.getElementById('tagSuggestionsWrap');
+  const container = document.getElementById('tagSuggestions');
+  if (!filtered.length) { wrap.style.display='none'; return; }
+  wrap.style.display = '';
+  container.innerHTML = filtered.map(t =>
+    `<span class="tag-suggest-chip" onclick="addTagFromSuggest('${t.replace(/'/g,"\\'")}')">＋ ${t}</span>`
+  ).join('');
+}
+
+function filterTagSuggestions(val) { renderTagSuggestions(val); }
+
+function addTagFromSuggest(t) {
+  if (!editTags.includes(t)) { editTags.push(t); renderTagsList(); }
+  document.getElementById('tagInput').value = '';
+  renderTagSuggestions('');
+}
+
+// ── IMAGE UPLOAD ──
+function handleCoverUpload(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  // Check file size — warn if over 2MB (base64 will be ~2.7MB)
+  if (file.size > 3 * 1024 * 1024) {
+    showToast('Image too large — please use under 3MB');
+    event.target.value = '';
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    const base64 = e.target.result;
+    document.getElementById('coverUrlInput').value = base64;
+    updateCoverPreview();
+    showToast('Image uploaded ✓');
+  };
+  reader.readAsDataURL(file);
+  event.target.value = ''; // reset so same file can be re-selected
+}
+
 // ── API KEY ──
 function getApiKey() { return localStorage.getItem('gbooksApiKey') || ''; }
 function saveApiKey() {
@@ -451,12 +518,14 @@ function setFilter(f, el) {
 }
 
 // ── SMART COVER FIT ──
-// Detect image natural ratio; if close to 2:3 → cover, else → contain
+// Book covers should be portrait (taller than wide, ratio < 1.0)
+// If ratio is close to 2:3 (0.5~0.8) → cover (fill); else → contain
 function applySmartFit(img) {
   const onLoad = () => {
     const ratio = img.naturalWidth / img.naturalHeight;
-    // 2:3 = 0.667; allow tolerance ±0.15
-    img.className = (ratio < 0.82) ? 'fit-cover' : 'fit-contain';
+    // Portrait book cover range: roughly 0.5–0.82
+    // If too wide (ratio > 0.82) it's likely a weird crop → contain
+    img.className = (ratio >= 0.5 && ratio <= 0.82) ? 'fit-cover' : 'fit-contain';
   };
   if (img.complete && img.naturalWidth) onLoad();
   else img.addEventListener('load', onLoad);
@@ -673,254 +742,43 @@ async function doSearch() {
 }
 
 async function searchGoogle(query, key) {
-
-const candidates = [];
-
-function normalizeCoverUrl(raw) {
-    if (!raw) return null;
-
-    return raw
-        .replace('http:', 'https:')
-        .replace('&edge=curl', '');
-}
-
-// 讀取封面圖片的實際寬高比例
-function getImageInfo(url) {
-    return new Promise(resolve => {
-        if (!url) {
-            resolve(null);
-            return;
-        }
-
-        const img = new Image();
-
-        const timer = setTimeout(() => {
-            img.onload = null;
-            img.onerror = null;
-            resolve(null);
-        }, 5000);
-
-        img.onload = () => {
-            clearTimeout(timer);
-
-            if (img.naturalWidth && img.naturalHeight) {
-                resolve({
-                    width: img.naturalWidth,
-                    height: img.naturalHeight,
-                    ratio: img.naturalWidth / img.naturalHeight
-                });
-            } else {
-                resolve(null);
-            }
-        };
-
-        img.onerror = () => {
-            clearTimeout(timer);
-            resolve(null);
-        };
-
-        img.src = url;
-    });
-}
-
-function getImageRatio(url) {
-    return getImageInfo(url).then(info => info ? info.ratio : null);
-}
-
-async function fetchG(params) {
-
+  const results=[], seen=new Set();
+  async function fetchG(params) {
     try {
-
-        const r = await fetch(
-            `https://www.googleapis.com/books/v1/volumes?${params}&maxResults=10&printType=books&key=${key}`
-        );
-
-        const data = await r.json();
-
-        (data.items || []).forEach(item => {
-
-            const vi = item.volumeInfo || {};
-            const title = vi.title || '';
-
-            if (!title) return;
-
-            const links = vi.imageLinks || {};
-
-            // 保留 Google Books 提供的所有封面尺寸，
-            // 後面實際讀取圖片寬度，選真正解析度最高的一張。
-            const coverCandidates = [
-                links.extraLarge,
-                links.large,
-                links.medium,
-                links.small,
-                links.thumbnail,
-                links.smallThumbnail
-            ]
-                .filter(Boolean)
-                .map(normalizeCoverUrl);
-
-            const cover = coverCandidates[0] || null;
-
-            candidates.push({
-                title,
-                author: (vi.authors || []).join('、'),
-                cover,
-                coverCandidates,
-                language: vi.language || '',
-                publisher: vi.publisher || '',
-                publishedDate: vi.publishedDate || ''
-            });
-
-        });
-
-    } catch (e) {
-        // Ignore individual Google Books request errors
-    }
-
-}
-
-await fetchG(`q=${encodeURIComponent(query)}`);
-
-if (candidates.length < 5) {
-    await fetchG(`q=${encodeURIComponent(query)}&langRestrict=ja`);
-}
-
-if (candidates.length < 5) {
-    await fetchG(`q=${encodeURIComponent(query)}&langRestrict=zh`);
-}
-
-
-// ─────────────────────────────────────
-// 檢查所有封面的實際比例
-// ─────────────────────────────────────
-
-const checked = await Promise.all(
-    candidates.map(async item => {
-
-        if (!item.cover) {
-            return {
-                ...item,
-                ratio: null,
-                normalCover: false
-            };
+      const r=await fetch(`https://www.googleapis.com/books/v1/volumes?${params}&maxResults=10&printType=books&key=${key}`);
+      const data=await r.json();
+      (data.items||[]).forEach(item=>{
+        const vi=item.volumeInfo||{};
+        const title=vi.title||'';
+        if (!title||seen.has(title)) return;
+        seen.add(title);
+        const links=vi.imageLinks||{};
+        // Try to get the best quality image available
+        // zoom=0 = original size; zoom=1 = thumbnail size
+        const raw=links.extraLarge||links.large||links.medium||links.small||links.thumbnail||links.smallThumbnail||'';
+        let cover = null;
+        if (raw) {
+          // Always use https, remove curl effect, force zoom=0 for max size
+          cover = raw
+            .replace('http:','https:')
+            .replace('&edge=curl','')
+            .replace(/&zoom=\d+/,'')   // remove zoom param
+            .replace(/\?zoom=\d+/,'?') // remove if at start of query
+            + '&zoom=0';               // add zoom=0 for highest res
+          // Also remove fife (image proxy size limit) if present — try direct
+          // Google Books uses fife for resizing; w999 = 999px wide
+          cover = cover.replace(/&fife=[^&]*/,'') + '&fife=w800';
         }
-
-        // Google Books 的 extraLarge 等欄位是「可提供的尺寸」，
-        // 不代表每一本實際回傳的圖片解析度都一樣。
-        // 因此把所有可用尺寸實際載入一次，選解析度最高的封面。
-        let bestCover = item.cover;
-        let bestWidth = 0;
-        let bestRatio = null;
-
-        for (const url of (item.coverCandidates || [item.cover])) {
-            const info = await getImageInfo(url);
-            if (info && info.width > bestWidth) {
-                bestWidth = info.width;
-                bestCover = url;
-                bestRatio = info.ratio;
-            }
-        }
-
-        const ratio = bestRatio !== null ? bestRatio : await getImageRatio(bestCover);
-
-        /*
-         * 正常小說封面通常是直式。
-         *
-         * Tsundoku 本身的書卡比例是 2:3，
-         * 所以真正需要排除的是明顯的橫向／方形圖片。
-         *
-         * ratio > 0.90：
-         *     視為異常封面。
-         *
-         * ratio <= 0.90：
-         *     視為可以接受的直式封面。
-         *
-         * 如果無法讀取尺寸，就不武斷判定為錯誤。
-         */
-
-        const normalCover =
-            ratio === null ||
-            ratio <= 0.90;
-
-        return {
-            ...item,
-            cover: bestCover,
-            ratio,
-            normalCover
-        };
-
-    })
-);
-
-
-// ─────────────────────────────────────
-// 同一書名如果有多個 Google Books edition，
-// 優先選擇「正常比例」的封面。
-// ─────────────────────────────────────
-
-const results = [];
-const seen = new Set();
-
-for (const item of checked) {
-
-    const titleKey = item.title.trim().toLocaleLowerCase();
-
-    if (seen.has(titleKey)) continue;
-
-    // 找同名書籍的其他 Google Books edition
-    const sameTitle = checked.filter(
-        x => x.title.trim().toLocaleLowerCase() === titleKey
-    );
-
-    /*
-     * 優先：
-     * 1. 有正常封面
-     * 2. 如果有多個正常封面，選最接近 2:3 的
-     */
-
-    const normalCandidates = sameTitle.filter(
-        x => x.cover && x.ratio !== null && x.ratio <= 0.90
-    );
-
-    let selected = item;
-
-    if (normalCandidates.length) {
-
-        normalCandidates.sort((a, b) => {
-
-            const distanceA = Math.abs(a.ratio - (2 / 3));
-            const distanceB = Math.abs(b.ratio - (2 / 3));
-
-            return distanceA - distanceB;
-
-        });
-
-        selected = normalCandidates[0];
-
-    }
-
-    /*
-     * 如果 Google 完全沒有提供可以判斷尺寸的圖片，
-     * 保留原本第一個結果。
-     */
-
-    if (!selected.cover && item.cover) {
-        selected = item;
-    }
-
-    results.push({
-        title: selected.title,
-        author: selected.author,
-        cover: selected.cover
-    });
-
-    seen.add(titleKey);
-
-    if (results.length >= 12) break;
-}
-
-return results;
-
+        // Get the Google Books ID for potential higher-res lookup
+        const gbId = item.id || '';
+        results.push({title, author:(vi.authors||[]).join('、'), cover, gbId, isbn:(vi.industryIdentifiers||[]).find(x=>x.type==='ISBN_13')?.identifier||''});
+      });
+    } catch(e){}
+  }
+  await fetchG(`q=${encodeURIComponent(query)}`);
+  if (results.length<5) await fetchG(`q=${encodeURIComponent(query)}&langRestrict=ja`);
+  if (results.length<5) await fetchG(`q=${encodeURIComponent(query)}&langRestrict=zh`);
+  return results.slice(0,12);
 }
 
 // ── CSV EXPORT ──
@@ -957,6 +815,7 @@ function openEditModal(prefill, isNew) {
   document.getElementById('asinEditInput').value = '';
   document.getElementById('deleteBtn').style.display = editingId ? '' : 'none';
   buildStarPicker(); updateCoverPreview(); updateStatusPicker(); updateStarPicker(); renderTagsList();
+  renderTagSuggestions('');
   closeModal('addModal'); closeModal('detailModal');
   document.getElementById('editModal').classList.add('open');
 }
@@ -982,9 +841,9 @@ function addTag(){
   const input=document.getElementById('tagInput');
   const val=input.value.trim();
   if (!val||editTags.includes(val)){input.value='';return;}
-  editTags.push(val); input.value=''; renderTagsList();
+  editTags.push(val); input.value=''; renderTagsList(); renderTagSuggestions('');
 }
-function removeTag(t){ editTags=editTags.filter(x=>x!==t); renderTagsList(); }
+function removeTag(t){ editTags=editTags.filter(x=>x!==t); renderTagsList(); renderTagSuggestions(''); }
 function renderTagsList(){
   document.getElementById('tagsList').innerHTML=editTags.map(t=>
     `<span class="tag-chip">${t}<button onclick="removeTag('${t.replace(/'/g,"\\'")}')">×</button></span>`
