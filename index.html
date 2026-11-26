@@ -38,6 +38,21 @@
   .tab { flex-shrink: 0; padding: 6px 16px; border-radius: 20px; border: 1px solid var(--border); background: transparent; color: var(--text2); font-family: 'Lato',sans-serif; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; cursor: pointer; transition: all 0.18s; }
   .tab.active { background: var(--accent); border-color: var(--accent); color: white; }
 
+  /* SORT CONTROLS — collapsed until Sort by is tapped */
+  .sort-wrap { padding: 0 0 10px; }
+  .sort-toggle { display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); color: var(--text2); font: 700 11px 'Lato',sans-serif; letter-spacing: .04em; cursor: pointer; }
+  .sort-toggle .sort-chevron { font-size: 10px; transition: transform .18s; }
+  .sort-toggle[aria-expanded="true"] .sort-chevron { transform: rotate(180deg); }
+  .sort-panel { display: none; padding: 10px 0 2px; }
+  .sort-panel.open { display: block; }
+  .sort-options { display: flex; flex-wrap: wrap; gap: 7px; }
+  .sort-option { padding: 7px 12px; border: 1px solid var(--border); border-radius: 18px; background: transparent; color: var(--text2); font: 700 11px 'Lato',sans-serif; cursor: pointer; }
+  .sort-option.active { background: var(--accent); border-color: var(--accent); color: white; }
+  .tag-filter-wrap, .star-filter-wrap { display: none; margin-top: 9px; }
+  .tag-filter-wrap.visible, .star-filter-wrap.visible { display: block; }
+  .tag-filter-select, .star-filter-select { width: 100%; padding: 9px 12px; border: 1.5px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); font: 13px 'Lato','Hiragino Sans',sans-serif; }
+  .sort-caption { margin-top: 8px; color: var(--text3); font: 11px 'Lato',sans-serif; }
+
   .content { padding: 16px 12px calc(80px + var(--safe-bottom)); }
 
   /* BOOK GRID */
@@ -247,6 +262,36 @@
     <button class="tab" onclick="setFilter('toread',this)">TO READ</button>
     <button class="tab" onclick="setFilter('finished',this)">FINISHED</button>
   </div>
+  <div class="sort-wrap" id="sortWrap">
+    <button class="sort-toggle" id="sortToggle" type="button" aria-expanded="false" aria-controls="sortPanel" onclick="toggleSortPanel()">Sort by <span class="sort-chevron">▾</span></button>
+    <div class="sort-panel" id="sortPanel">
+      <div class="sort-options">
+        <button class="sort-option" id="sortStar" type="button" onclick="setSortMode('star')">★ Star</button>
+        <button class="sort-option" id="sortTag" type="button" onclick="setSortMode('tag')">Tag</button>
+        <button class="sort-option active" id="sortRecent" type="button" onclick="setSortMode('recent')">Recently added</button>
+      </div>
+      <div class="star-filter-wrap" id="starFilterWrap">
+        <select class="star-filter-select" id="starFilterSelect" aria-label="Filter by exact star rating" onchange="setStarFilter(this.value)">
+          <option value="">Choose a rating…</option>
+          <option value="5">★★★★★ (5)</option>
+          <option value="4.5">★★★★½ (4.5)</option>
+          <option value="4">★★★★ (4)</option>
+          <option value="3.5">★★★½ (3.5)</option>
+          <option value="3">★★★ (3)</option>
+          <option value="2.5">★★½ (2.5)</option>
+          <option value="2">★★ (2)</option>
+          <option value="1.5">★½ (1.5)</option>
+          <option value="1">★ (1)</option>
+          <option value="0.5">½ (0.5)</option>
+        </select>
+      </div>
+      <div class="tag-filter-wrap" id="tagFilterWrap">
+        <select class="tag-filter-select" id="tagFilterSelect" aria-label="Filter by tag" onchange="setTagFilter(this.value)">
+          <option value="">Choose a tag…</option>
+        </select>
+      </div>
+    </div>
+  </div>
 </div>
 
 <div class="content" id="libContent"><div id="libInner"></div></div>
@@ -416,6 +461,7 @@
 // ── DATA ──
 let books = JSON.parse(localStorage.getItem('myLibraryBooks_v2') || '[]');
 let currentFilter = 'all', currentView = 'library';
+let sortMode = 'recent', selectedTag = '', selectedRating = '';
 let calYear, calMonth, editingId = null, currentDetailId = null;
 let editRating = 0, editTags = [], editStatus = 'toread';
 const today = new Date();
@@ -517,6 +563,51 @@ function setFilter(f, el) {
   renderBooks();
 }
 
+function toggleSortPanel() {
+  const panel = document.getElementById('sortPanel');
+  const toggle = document.getElementById('sortToggle');
+  const opening = !panel.classList.contains('open');
+  panel.classList.toggle('open', opening);
+  toggle.setAttribute('aria-expanded', opening ? 'true' : 'false');
+}
+
+function setSortMode(mode) {
+  sortMode = mode;
+  if (mode !== 'tag') selectedTag = '';
+  if (mode !== 'star') selectedRating = '';
+  document.querySelectorAll('.sort-option').forEach(el => el.classList.remove('active'));
+  document.getElementById(mode === 'star' ? 'sortStar' : mode === 'tag' ? 'sortTag' : 'sortRecent').classList.add('active');
+  document.getElementById('tagFilterWrap').classList.toggle('visible', mode === 'tag');
+  document.getElementById('starFilterWrap').classList.toggle('visible', mode === 'star');
+  document.getElementById('tagFilterSelect').value = selectedTag;
+  document.getElementById('starFilterSelect').value = selectedRating;
+  if (mode === 'tag') updateTagFilterOptions();
+  renderBooks();
+}
+
+function updateTagFilterOptions() {
+  const select = document.getElementById('tagFilterSelect');
+  const tags = getAllUsedTags();
+  select.innerHTML = '<option value="">Choose a tag…</option>';
+  tags.forEach(tag => {
+    const option = document.createElement('option');
+    option.value = tag;
+    option.textContent = tag;
+    select.appendChild(option);
+  });
+  select.value = selectedTag;
+}
+
+function setTagFilter(tag) {
+  selectedTag = tag;
+  renderBooks();
+}
+
+function setStarFilter(rating) {
+  selectedRating = rating;
+  renderBooks();
+}
+
 // ── SMART COVER FIT ──
 // Book covers should be portrait (taller than wide, ratio < 1.0)
 // If ratio is close to 2:3 (0.5~0.8) → cover (fill); else → contain
@@ -534,9 +625,21 @@ function applySmartFit(img) {
 // ── RENDER BOOKS ──
 function renderBooks() {
   const c = document.getElementById('libInner');
-  const filtered = currentFilter==='all' ? books : books.filter(b => b.status===currentFilter);
+  let filtered = currentFilter==='all' ? [...books] : books.filter(b => b.status===currentFilter);
+  if (sortMode === 'tag' && selectedTag) {
+    filtered = filtered.filter(b => (b.tags || []).includes(selectedTag));
+  }
+  if (sortMode === 'star' && selectedRating !== '') {
+    // Exact rating filter: only books with the selected half-star rating are shown.
+    const wantedRating = Number(selectedRating);
+    filtered = filtered.filter(b => Number(b.rating) === wantedRating);
+  }
+  // Recently added uses the library's existing newest-first array order.
   if (!filtered.length) {
-    c.innerHTML = `<div class="empty-state"><div class="empty-icon">📖</div><h3>${currentFilter==='all'?'Your library is empty':'No books here yet'}</h3><p>Tap ＋ to add your first book</p></div>`;
+    let message = currentFilter === 'all' ? 'Your library is empty' : 'No books here yet';
+    if (sortMode === 'tag' && selectedTag) message = 'No books with this tag';
+    if (sortMode === 'star' && selectedRating !== '') message = `No books rated ${selectedRating} star${Number(selectedRating) === 1 ? '' : 's'}`;
+    c.innerHTML = `<div class="empty-state"><div class="empty-icon">📖</div><h3>${message}</h3><p>Tap ＋ to add your first book</p></div>`;
     return;
   }
   c.innerHTML = '<div class="book-grid" id="bookGrid"></div>';
@@ -863,14 +966,14 @@ function saveBook(){
   };
   if (editingId){ const idx=books.findIndex(b=>b.id===editingId); if(idx!==-1) books[idx]=book; }
   else books.unshift(book);
-  saveData(); closeModal('editModal'); renderBooks();
+  saveData(); closeModal('editModal'); if (sortMode === 'tag') updateTagFilterOptions(); renderBooks();
   showToast(editingId?'Updated ✓':'Added to library ✓');
 }
 function deleteBook(){
   if (!editingId) return;
   if (!confirm('Delete this book?')) return;
   books=books.filter(b=>b.id!==editingId);
-  saveData(); closeModal('editModal'); renderBooks(); showToast('Deleted');
+  saveData(); closeModal('editModal'); if (sortMode === 'tag') updateTagFilterOptions(); renderBooks(); showToast('Deleted');
 }
 
 // ── DETAIL ──
